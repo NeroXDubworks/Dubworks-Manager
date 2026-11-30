@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { supabase } from "../lib/supabase";
 import { converterDriveParaPreview, atualizarStatusEntregaBanco, carregarParticipantesSemanaBanco, enfileirarLembreteWhatsapp, type ParticipanteSemanaProjeto } from "../services/appServices";
 import { registrarHistoricoEpisodio } from "../services/projectEpisodes";
 import {
@@ -75,6 +76,17 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
   const [entregas, setEntregas] = useState<EntregaCorte[]>([]);
   const [entregasSemEpisodio, setEntregasSemEpisodio] = useState<EntregaCorte[]>([]);
   const [participantesHistoricos, setParticipantesHistoricos] = useState<ParticipanteSemanaProjeto[]>([]);
+  const [escalas, setEscalas] = useState<Record<number, string[]>>({});
+  const [escalaCarregada, setEscalaCarregada] = useState(false);
+  const [editarEscala, setEditarEscala] = useState(false);
+  const [rascunhoEscala, setRascunhoEscala] = useState<string[]>([]);
+  const [filtroEscala, setFiltroEscala] = useState("");
+  async function listarEscalas() {
+    const { data, error } = await supabase.from("episodio_semana_elenco")
+      .select("semana,personagens").eq("episodio_id", episodioId);
+    if (error) throw error;
+    return Object.fromEntries((data || []).map(row => [Number(row.semana), (row.personagens || []) as string[]])) as Record<number, string[]>;
+  }
   const [semanaSelecionada, setSemanaSelecionada] = useState<number | null>(null);
   const [entregaSelecionadaId, setEntregaSelecionadaId] = useState<number | null>(null);
   const [mostrarNovo, setMostrarNovo] = useState(false);
@@ -87,15 +99,18 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
   const [erro, setErro] = useState("");
 
   async function recarregar() {
-    const [listaCortes, listaEntregas, semEpisodio] = await Promise.all([
+    const [listaCortes, listaEntregas, semEpisodio, escalasAtuais] = await Promise.all([
       listarCortesEpisodio(projetoId, episodioId),
       listarEntregasParaCortes(projetoId, episodioId),
       listarEntregasSemEpisodio(projetoId),
+      listarEscalas(),
     ]);
+    setEscalas(escalasAtuais);
+    setEscalaCarregada(true);
     setCortes(listaCortes);
     setEntregas(listaEntregas);
     setEntregasSemEpisodio(semEpisodio);
-    const numeros = semanasDoEpisodio(listaCortes, listaEntregas);
+    const numeros = [...new Set([...semanasDoEpisodio(listaCortes, listaEntregas), ...Object.keys(escalasAtuais).map(Number)])].sort((a,b) => a-b);
     setSemanaSelecionada(semana =>
       semana && numeros.includes(semana) ? semana : numeros[0] || null
     );
@@ -104,6 +119,9 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
   useEffect(() => {
     let ativo = true;
     setCarregando(true);
+    setEscalas({});
+    setEscalaCarregada(false);
+    setEditarEscala(false);
     setCortes([]);
     setEntregas([]);
     setEntregasSemEpisodio([]);
@@ -118,19 +136,22 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
       listarCortesEpisodio(projetoId, episodioId),
       listarEntregasParaCortes(projetoId, episodioId),
       listarEntregasSemEpisodio(projetoId),
-    ]).then(([listaCortes, listaEntregas, semEpisodio]) => {
+      listarEscalas(),
+    ]).then(([listaCortes, listaEntregas, semEpisodio, escalasAtuais]) => {
       if (!ativo) return;
+      setEscalas(escalasAtuais);
+      setEscalaCarregada(true);
       setCortes(listaCortes);
       setEntregas(listaEntregas);
       setEntregasSemEpisodio(semEpisodio);
-      setSemanaSelecionada(semanasDoEpisodio(listaCortes, listaEntregas)[0] || null);
+      setSemanaSelecionada([...new Set([...semanasDoEpisodio(listaCortes, listaEntregas), ...Object.keys(escalasAtuais).map(Number)])].sort((a,b) => a-b)[0] || null);
     }).catch((e: any) => {
       if (ativo) setErro(e?.message || "Não foi possível carregar as semanas deste episódio.");
     }).finally(() => { if (ativo) setCarregando(false); });
     return () => { ativo = false; };
   }, [projetoId, episodioId, atualizarChave]);
 
-  const semanas = useMemo(() => semanasDoEpisodio(cortes, entregas), [cortes, entregas]);
+  const semanas = useMemo(() => [...new Set([...semanasDoEpisodio(cortes, entregas), ...Object.keys(escalas).map(Number)])].sort((a,b) => a-b), [cortes, entregas, escalas]);
   const semanaAtual = semanaSelecionada && semanas.includes(semanaSelecionada)
     ? semanaSelecionada : semanas[0] || null;
   const proximaSemana = Math.max(0, ...semanas) + 1;
@@ -163,6 +184,46 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
       .toLocaleLowerCase("pt-BR").replace(/[^a-z0-9]/g, "");
   }
 
+
+  const escalaDefinida = semanaAtual !== null && Object.prototype.hasOwnProperty.call(escalas, semanaAtual);
+  const candidatos = [...new Map([
+    ...participantesHistoricos.map(p => ({ personagem: p.personagem, dublador: p.dublador, telefone: p.telefone_dublador })),
+    ...elencoEpisodio.map(p => ({ personagem: p.personagem, dublador: p.dublador, telefone: p.telefone })),
+  ].filter(p => normalizarPersonagem(p.personagem)).map(p => [normalizarPersonagem(p.personagem), p] as const)).values()];
+  const nomesEscalados = semanaAtual !== null && escalaDefinida ? escalas[semanaAtual] : [];
+  const escalaAtual = nomesEscalados.map(nome => {
+    const pessoa = candidatos.find(p => normalizarPersonagem(p.personagem) === normalizarPersonagem(nome));
+    const envios = entregasDaSemana.filter(e => normalizarPersonagem(e.personagem) === normalizarPersonagem(nome))
+      .sort((a,b) => String(b.data_envio || "").localeCompare(String(a.data_envio || "")) || b.id - a.id);
+    const ultima = envios[0];
+    const semEpisodio = entregasSemEpisodio.some(e => normalizarPersonagem(e.personagem) === normalizarPersonagem(nome) && semanaAtual !== null && deliveryWeekNumbers(e.semana).includes(semanaAtual));
+    const situacao = !ultima ? (semEpisodio ? "Conferir vínculo" : "Sem entrega") :
+      !ultima.video_url?.trim() ? "Sem arquivo" :
+      ultima.status === "aprovado" ? "Aprovado" :
+      ultima.status === "regravacao" ? "Regravação" : "Aguardando análise";
+    return { personagem: nome, dublador: pessoa?.dublador, telefone: pessoa?.telefone, situacao, arquivo: Boolean(ultima?.video_url?.trim()) };
+  });
+  function abrirEscala() {
+    setRascunhoEscala(escalaDefinida ? [...nomesEscalados] : participantesHistoricos.map(p => p.personagem));
+    setFiltroEscala("");
+    setEditarEscala(true);
+  }
+  async function salvarEscala() {
+    if (!podeEditar || salvando || semanaAtual === null || !escalaCarregada) return;
+    const semana = semanaAtual;
+    const nomes = [...new Map(rascunhoEscala.filter(n => normalizarPersonagem(n)).map(n => [normalizarPersonagem(n), n])).values()];
+    setSalvando(true); setErro("");
+    try {
+      const { data, error } = await supabase.from("episodio_semana_elenco").upsert({
+        episodio_id: episodioId, semana, personagens: nomes, atualizado_em: new Date().toISOString()
+      }, { onConflict: "episodio_id,semana" }).select("semana,personagens").single();
+      if (error || !data) throw error || new Error("Escala não confirmada.");
+      setEscalas(prev => ({ ...prev, [semana]: data.personagens as string[] }));
+      setEditarEscala(false);
+      setAviso("Personagens da semana salvos.");
+    } catch (e: any) { setErro(e?.message || "Falha ao salvar escala."); }
+    finally { setSalvando(false); }
+  }
 
   async function criar(event: React.FormEvent) {
     event.preventDefault();
@@ -328,24 +389,11 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
 
   async function cobrarSemanaAtual() {
     if (!podeCobrar || semanaAtual == null || salvando) return;
-    // Semanas históricas usam a escala da própria semana; novas usam o elenco do EP.
-    // Nunca inferir que "Semana 01" histórica pertence a outro episódio.
-    const escala = selecionado
-      ? elencoEpisodio.map(p => ({ personagem: p.personagem, dublador: p.dublador, telefone: p.telefone }))
-      : participantesHistoricos.map(p => ({
-          personagem: p.personagem, dublador: p.dublador, telefone: p.telefone_dublador,
-        }));
-    const pendentes = escala.filter(p => {
-      const personagem = normalizarPersonagem(p.personagem);
-      if (!personagem || !p.telefone?.trim() || !p.dublador?.trim()) return false;
-      const jaEnviou = entregasDaSemana.some(e => normalizarPersonagem(e.personagem) === personagem);
-      // Há gravações antigas ainda sem episódio: não cobrar até serem conferidas.
-      const precisaConferir = entregasSemEpisodio.some(e =>
-        normalizarPersonagem(e.personagem) === personagem &&
-        deliveryWeekNumbers(e.semana).includes(semanaAtual)
-      );
-      return !jaEnviou && !precisaConferir;
-    });
+    if (!escalaCarregada || !escalaDefinida) {
+      alert("Cadastre os personagens desta semana antes de cobrar.");
+      return;
+    }
+    const pendentes = escalaAtual.filter(p => p.situacao === "Sem entrega" && p.telefone?.trim() && p.dublador?.trim());
     if (!pendentes.length) {
       alert("Não há participantes confirmados sem entrega e com telefone nesta semana. Confira as entregas sem EP antes de cobrar.");
       return;
@@ -468,7 +516,7 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
               : deliveryWeekNumbers(e.semana).includes(n)).length;
             return (
               <button key={n} type="button" role="tab" aria-selected={semanaAtual === n}
-                onClick={() => { setSemanaSelecionada(n); setEntregaSelecionadaId(null); }}
+                disabled={salvando} onClick={() => { setSemanaSelecionada(n); setEntregaSelecionadaId(null); setEditarEscala(false); }}
                 style={{ ...botao, textAlign: "left",
                   borderColor: semanaAtual === n ? "#a78bfa" : "rgba(139,92,246,.24)",
                   background: semanaAtual === n ? "rgba(124,58,237,.32)" : "rgba(2,6,23,.4)" }}>
@@ -531,7 +579,7 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
             <strong style={{ color: "#e2e8f0" }}>Acompanhamento desta semana</strong>
             {podeCobrar && (
               <button type="button" style={{ ...botao, borderColor: "rgba(52,211,153,.35)", color: "#a7f3d0" }}
-                disabled={salvando} onClick={() => void cobrarSemanaAtual()}>
+                disabled={salvando || !escalaCarregada || !escalaDefinida} onClick={() => void cobrarSemanaAtual()}>
                 💬 Cobrar pendentes da semana
               </button>
             )}
@@ -543,37 +591,48 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
             <span style={{ color: "#fda4af" }}>Regravações: <strong>{entregasDaSemana.filter(e => e.status === "regravacao").length}</strong></span>
           </div>
 
-          {participantesHistoricos.length > 0 && (
-            <div style={{ borderRadius: 10, padding: 12, background: "rgba(15,23,42,.55)", border: "1px solid rgba(148,163,184,.15)" }}>
-              <strong style={{ color: "#e2e8f0" }}>
-                Elenco desta semana ({participantesHistoricos.length})
-              </strong>
-              <p style={{ ...texto, margin: "5px 0 10px" }}>
-                Escala original preservada. Entregas e avaliação pertencem ao EP selecionado.
-              </p>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(215px,1fr))", gap: 7 }}>
-                {participantesHistoricos.map((p) => {
-                  const daPessoa = entregasDaSemana.filter(e =>
-                    normalizarPersonagem(e.personagem) === normalizarPersonagem(p.personagem)
-                  );
-                  const statusPessoa = daPessoa.some(e => e.status === "aprovado") ? "Aprovado" :
-                    daPessoa.some(e => e.status === "regravacao") ? "Regravação" :
-                    daPessoa.length ? "Aguardando análise" : "Sem entrega vinculada";
-                  return (
-                    <div key={p.id} style={{ padding: 8, borderRadius: 9, background: "rgba(2,6,23,.55)" }}>
-                      <div style={{ color: "#e2e8f0", fontWeight: 700, fontSize: 12 }}>{p.personagem}</div>
-                      <div style={texto}>{p.dublador || "Sem dublador"}</div>
-                      <div style={{ ...texto, marginTop: 4,
-                        color: statusPessoa === "Aprovado" ? "#86efac" :
-                          statusPessoa === "Regravação" ? "#fda4af" : "#fde68a" }}>
-                        {statusPessoa}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+          <div style={{ borderRadius: 10, padding: 12, background: "rgba(15,23,42,.55)", border: "1px solid rgba(148,163,184,.15)", display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <strong style={{ color: "#e2e8f0" }}>Personagens desta semana {escalaDefinida ? "(" + escalaAtual.length + ")" : ""}</strong>
+              {podeEditar && <button type="button" style={botao} disabled={salvando || !escalaCarregada} onClick={abrirEscala}>Gerenciar personagens da semana</button>}
             </div>
-          )}
+            {!escalaCarregada ? <p style={texto}>Escala indisponível. Atualize antes de cobrar.</p> : !escalaDefinida ?
+              <p style={texto}>Escala ainda não definida. Selecione os personagens com falas neste corte antes de contabilizar pendências. {participantesHistoricos.length > 0 ? "Há uma escala histórica disponível como sugestão." : ""}</p> :
+              <>
+                <div style={{ ...texto, display: "flex", gap: 14, flexWrap: "wrap" }}>
+                  <span>Com arquivo: {escalaAtual.filter(p => p.arquivo).length}/{escalaAtual.length}</span>
+                  <span style={{ color: "#fda4af" }}>Sem entrega: {escalaAtual.filter(p => p.situacao === "Sem entrega").length}</span>
+                  <span style={{ color: "#fde68a" }}>Sem arquivo: {escalaAtual.filter(p => p.situacao === "Sem arquivo").length}</span>
+                  <span style={{ color: "#fda4af" }}>Regravações: {escalaAtual.filter(p => p.situacao === "Regravação").length}</span>
+                  <span style={{ color: "#86efac" }}>Aprovados: {escalaAtual.filter(p => p.situacao === "Aprovado").length}</span>
+                </div>
+                {escalaAtual.length === 0 && <p style={texto}>Nenhum personagem escalado neste corte.</p>}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(215px,1fr))", gap: 7 }}>
+                  {escalaAtual.map(p => <div key={normalizarPersonagem(p.personagem)} style={{ padding: 8, borderRadius: 9, background: "rgba(2,6,23,.55)" }}>
+                    <div style={{ color: "#e2e8f0", fontWeight: 700 }}>{p.personagem}</div>
+                    <div style={texto}>{p.dublador || "Sem dublador cadastrado"}</div>
+                    <div style={{ ...texto, color: p.situacao === "Aprovado" ? "#86efac" : ["Sem entrega","Regravação"].includes(p.situacao) ? "#fda4af" : "#fde68a" }}>{p.situacao}</div>
+                  </div>)}
+                </div>
+              </>}
+            {editarEscala && podeEditar && <div style={{ display: "grid", gap: 8 }}>
+              <input style={campo} value={filtroEscala} onChange={e => setFiltroEscala(e.target.value)} placeholder="Pesquisar personagem" aria-label="Pesquisar personagem" />
+              <div style={{ maxHeight: 280, overflowY: "auto", display: "grid", gap: 6 }}>
+                {[...new Map([...candidatos.map(p => p.personagem), ...rascunhoEscala].map(n => [normalizarPersonagem(n), n])).values()]
+                  .filter(n => normalizarPersonagem(n).includes(normalizarPersonagem(filtroEscala)))
+                  .map(n => <label key={normalizarPersonagem(n)} style={{ color: "#e2e8f0", display: "flex", gap: 8, alignItems: "center" }}>
+                    <input type="checkbox" disabled={salvando} checked={rascunhoEscala.some(x => normalizarPersonagem(x) === normalizarPersonagem(n))}
+                      onChange={e => setRascunhoEscala(prev => e.target.checked ? [...prev, n] : prev.filter(x => normalizarPersonagem(x) !== normalizarPersonagem(n)))} />
+                    {n}
+                  </label>)}
+              </div>
+              <p style={texto}>{rascunhoEscala.length} personagem(ns) selecionado(s). Se faltar alguém, adicione ao elenco do episódio primeiro.</p>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" style={botao} disabled={salvando} onClick={() => setEditarEscala(false)}>Cancelar</button>
+                <button type="button" style={{ ...botao, background: "#6d28d9" }} disabled={salvando} onClick={() => void salvarEscala()}>Salvar personagens</button>
+              </div>
+            </div>}
+          </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(270px,1fr))", gap: 14 }}>
             <div style={{ display: "grid", gap: 7, alignContent: "start" }}>
               <strong style={{ color: "#f8fafc" }}>Gravações desta semana</strong>
