@@ -1,9 +1,13 @@
 import { ApiAuthError, exigirAcessoProjeto } from "./_shared/projectAuth.js";
 import {
-  PROJECT_FORMS_SCRIPT_URL,
   SUPABASE_PUBLISHABLE_KEY,
   SUPABASE_URL,
 } from "./_shared/runtimeConfig.js";
+
+// Keep legacy project integrations unchanged; episode Forms use the updated deployment.
+const EPISODE_FORMS_SCRIPT_URL =
+  process.env.EPISODE_FORMS_SCRIPT_URL ||
+  "https://script.google.com/macros/s/AKfycbxl9oYifkr1hos9WIvBBrMXHtI0UsV2Rqqf-yacD895fQkvhG5vTmOIn1bkItxw4KWN/exec";
 
 export const config = { maxDuration: 180 };
 
@@ -114,7 +118,7 @@ export default async function handler(req, res) {
       ? cortes.map((c) => "Semana " + String(c.semana).padStart(2, "0"))
       : ["Semana 01"];
 
-    const scriptResponse = await fetch(PROJECT_FORMS_SCRIPT_URL, {
+    const scriptResponse = await fetch(EPISODE_FORMS_SCRIPT_URL, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({
