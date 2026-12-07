@@ -99,3 +99,49 @@ test("webhook vincula somente uma semana inequívoca do episódio", async () => 
     else process.env.SUPABASE_SERVICE_ROLE_KEY = roleOriginal;
   }
 });
+
+test("Forms do EP usa modelo legado, elenco e cortes do próprio episódio", async () => {
+  const { default: handler } = await import("../api/forms-episode.js");
+  const original = globalThis.fetch;
+  const source = "formulario_original_123";
+  try {
+    for (const erroCortes of [false, true]) {
+      let payload = null;
+      globalThis.fetch = async (url, opts) => {
+        const u = new URL(url);
+        const reply = (value, ok = true) => ({ ok, json: async () => value, text: async () => JSON.stringify(value) });
+        if (u.pathname.endsWith("/auth/v1/user")) return reply({ id: "user", email: "direcao@example.com" });
+        if (u.pathname.endsWith("/usuarios")) return reply([{ cargo: "diretoria" }]);
+        if (u.pathname.endsWith("/projetos")) return u.searchParams.get("select") === "observacoes"
+          ? reply([{ observacoes: "[[DRIVE_LINKS]]" + JSON.stringify({ formEntregasId: source }) + "[[/DRIVE_LINKS]]" }])
+          : reply([{ id: 152, lider: "", editor: "" }]);
+        if (u.pathname.endsWith("/projeto_episodios")) return u.searchParams.has("numero")
+          ? reply([])
+          : reply([{ id: 40, projeto_id: 152, numero: 2, titulo: "Por mim mesmo", pasta_entregas_id: "pasta_ep2", form_entregas_id: null }]);
+        if (u.pathname.endsWith("/episodio_elenco")) {
+          assert.equal(u.searchParams.get("episodio_id"), "eq.40");
+          return reply([{ personagem: "Yuji Itadori" }, { personagem: "Sukuna" }]);
+        }
+        if (u.pathname.endsWith("/episodio_cortes")) {
+          assert.equal(u.searchParams.get("episodio_id"), "eq.40");
+          assert.equal(u.searchParams.get("projeto_id"), "eq.152");
+          return reply(erroCortes ? { message: "indisponível" } : [1,2,3,4].map(semana => ({ semana })), !erroCortes);
+        }
+        payload = JSON.parse(opts.body);
+        return reply({ ok: true, episodioId: 40, formEntregas: { id: "novo_form_40" }, planilhaEntregas: { id: "nova_planilha_40" } });
+      };
+      const res = { status(code) { this.code = code; return this; }, setHeader() {}, json(body) { return body; } };
+      await handler({ method: "POST", headers: { authorization: "Bearer token-teste" }, body: {
+        projectId: 152, episodeId: 40, projectName: "Jujutsu Kaisen", personagens: ["Personagem de outro EP"]
+      } }, res);
+      assert.equal(res.code, erroCortes ? 502 : 200);
+      if (erroCortes) assert.equal(payload, null);
+      else {
+        assert.equal(payload.sourceDeliveriesFormId, source);
+        assert.equal(payload.existingDeliveriesFormId, "");
+        assert.deepEqual(payload.personagensEntregas, ["Yuji Itadori", "Sukuna"]);
+        assert.deepEqual(payload.semanas, ["Semana 01","Semana 02","Semana 03","Semana 04"]);
+      }
+    }
+  } finally { globalThis.fetch = original; }
+});
