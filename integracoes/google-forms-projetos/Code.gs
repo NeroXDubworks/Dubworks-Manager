@@ -283,7 +283,7 @@ function prepararFormularioEpisodioComLock_(payload) {
   const pasta = DriveApp.getFolderById(pastaId);
   const chave = 'DUBWORKS_EP_FORM_' + projectId + '_' + episodioId;
   const salvo = props.getProperty(chave);
-  const idExistente = extrairId_(payload.existingDeliveriesFormId || salvo || '');
+  const idExistente = extrairId_(salvo || payload.existingDeliveriesFormId || '');
   const epRotulo = 'EP ' + String(numero).padStart(2, '0');
   const tituloEpisodio = String(payload.episodioTitulo || '').trim();
   const rotulo = epRotulo + (tituloEpisodio ? ' - ' + tituloEpisodio : '');
@@ -331,7 +331,19 @@ function prepararFormularioEpisodioComLock_(payload) {
     // recuperá-la se a configuração da planilha ou do upload falhar.
     props.setProperty(chave, arquivo.getId());
     form = FormApp.openById(arquivo.getId());
-    try { form.removeDestination(); } catch (_) {}
+    if (form.getDestinationId()) form.removeDestination();
+    if (form.getDestinationId()) throw new Error('Não foi possível separar a planilha do formulário-modelo.');
+  }
+
+  // Não renomeie nem mova uma planilha que pertença a outro episódio.
+  const destinoId = form.getDestinationId();
+  if (destinoId) {
+    const pais = DriveApp.getFileById(destinoId).getParents();
+    let pertence = false;
+    while (pais.hasNext()) {
+      if (pais.next().getId() === pastaId) pertence = true;
+    }
+    if (!pertence) throw new Error('Planilha de respostas fora da pasta deste episódio. Confira o vínculo antes de continuar.');
   }
 
   prepararFormulario_(form, {
