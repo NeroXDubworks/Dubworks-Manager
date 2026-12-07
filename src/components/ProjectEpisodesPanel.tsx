@@ -150,6 +150,8 @@ export default function ProjectEpisodesPanel({
   const historico = useMemo(() => detalhesAtuais?.historico ?? [], [detalhesAtuais]);
   const [carregando, setCarregando] = useState(false);
   const [sincronizandoEntregasEpisodio, setSincronizandoEntregasEpisodio] = useState(false);
+  const [gerandoForm, setGerandoForm] = useState(false);
+  const gerandoFormRef = useRef(false);
   const [versaoEntregas, setVersaoEntregas] = useState(0);
   const [erro, setErro] = useState("");
   const [mostrarNovo, setMostrarNovo] = useState(false);
@@ -471,11 +473,28 @@ export default function ProjectEpisodesPanel({
 
 
   async function gerarOuAtualizarFormEpisodio() {
-    if (!podeEditar || !episodio) return;
+    if (!podeEditar || !episodio || gerandoFormRef.current) return;
+    gerandoFormRef.current = true;
+    setGerandoForm(true);
     try {
       setErro("");
+      let alvo = episodio;
+      if (!alvo.pasta_entregas_id) {
+        const links = extrairLinksDrive(projeto.Observacoes || "");
+        const projectFolderId = extrairGoogleFolderId(links.projeto || "");
+        const finalizadosFolderId = extrairGoogleFolderId(links.finalizados || "");
+        if (!projectFolderId || !finalizadosFolderId) throw new Error("Não encontrei as pastas do projeto e de finalizados.");
+        const drive = await criarEstruturaDriveEpisodio({
+          projectId: projeto.ID, projectFolderId, finalizadosFolderId,
+          numero: alvo.numero, titulo: alvo.titulo || "",
+        });
+        alvo = await atualizarEpisodioProjeto(alvo.id, {
+          pasta_drive_id: drive.episodioId, pasta_cortes_id: drive.cortesId,
+          pasta_entregas_id: drive.entregasId, pasta_finalizado_id: drive.finalizadoId,
+        });
+      }
       await prepararFormEpisodio({
-        episodio,
+        episodio: alvo,
         projectName: projeto.Projeto,
         personagens: (projeto.Elenco || []).map((p) => p.personagem).filter(Boolean),
         capaUrl: projeto.Capa_URL || "",
@@ -484,6 +503,9 @@ export default function ProjectEpisodesPanel({
       alert("Form do EP " + String(episodio.numero).padStart(2, "0") + " sincronizado sem alterar os Forms de outros episódios.");
     } catch (e: any) {
       setErro(e?.message || "Não foi possível preparar o Form deste episódio.");
+    } finally {
+      gerandoFormRef.current = false;
+      setGerandoForm(false);
     }
   }
 
@@ -913,8 +935,8 @@ export default function ProjectEpisodesPanel({
                           : "↻ Sincronizar entregas"}
                       </button>
                       <button type="button" style={secondary}
-                        onClick={() => void gerarOuAtualizarFormEpisodio()}>
-                        {episodio.form_entregas_id ? "↻ Atualizar Form deste EP" : "+ Gerar Form deste EP"}
+                        disabled={gerandoForm} onClick={() => void gerarOuAtualizarFormEpisodio()}>
+                        {gerandoForm ? "Preparando formulário..." : episodio.form_entregas_id ? "↻ Atualizar Form deste EP" : "+ Gerar Form deste EP"}
                       </button>
                       {episodio.form_entregas_url && (
                         <a style={{ ...secondary, textDecoration: "none" }} href={episodio.form_entregas_url} target="_blank" rel="noopener noreferrer">
