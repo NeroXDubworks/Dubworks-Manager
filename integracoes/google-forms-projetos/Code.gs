@@ -255,6 +255,16 @@ function prepararFormulariosProjeto_(payload) {
  * Reexecutar a ação reutiliza o ID do próprio episódio, preservando respostas.
  */
 function prepararFormularioEpisodio_(payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    return prepararFormularioEpisodioComLock_(payload);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function prepararFormularioEpisodioComLock_(payload) {
   const projectName = limparNomeProjeto_(payload.projectName || payload.projetoNome);
   const numero = Number(payload.episodioNumero);
   const episodioId = Number(payload.episodioId);
@@ -283,6 +293,13 @@ function prepararFormularioEpisodio_(payload) {
   let reutilizado = false;
   if (idExistente) {
     try {
+      // Nunca modifique um formulário que não esteja na pasta do episódio.
+      const pais = DriveApp.getFileById(idExistente).getParents();
+      let pertence = false;
+      while (pais.hasNext()) {
+        if (pais.next().getId() === pastaId) pertence = true;
+      }
+      if (!pertence) throw new Error('Form registrado fora da pasta deste episódio.');
       form = FormApp.openById(idExistente);
       reutilizado = true;
     } catch (err) {
@@ -310,6 +327,9 @@ function prepararFormularioEpisodio_(payload) {
       console.warn('Falha ao copiar o Form anterior; será usado o modelo padrão: ' + err);
       arquivo = DriveApp.getFileById(templateId).makeCopy(titulo, pasta);
     }
+    // Registre a cópia imediatamente para que uma tentativa posterior possa
+    // recuperá-la se a configuração da planilha ou do upload falhar.
+    props.setProperty(chave, arquivo.getId());
     form = FormApp.openById(arquivo.getId());
     try { form.removeDestination(); } catch (_) {}
   }
