@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ElencoItem, Projeto } from "../types";
 import EpisodeWeeksPanel from "./EpisodeWeeksPanel";
 import { listarCortesEpisodio } from "../services/episodeCuts";
@@ -137,10 +137,17 @@ export default function ProjectEpisodesPanel({
 }: Props) {
   const [episodios, setEpisodios] = useState<ProjetoEpisodio[]>([]);
   const [episodioId, setEpisodioId] = useState<number | null>(null);
-  const [elenco, setElenco] = useState<EpisodioElenco[]>([]);
-  const [entregas, setEntregas] = useState<any[]>([]);
-  const [vagas, setVagas] = useState<SelecaoVaga[]>([]);
-  const [historico, setHistorico] = useState<EpisodioHistorico[]>([]);
+  const [detalhes, setDetalhes] = useState<{ projeto: string; episodio: number; elenco: EpisodioElenco[]; entregas: any[]; vagas: SelecaoVaga[]; historico: EpisodioHistorico[] } | null>(null);
+  const projetoAtual = String(projeto.ID);
+  const selecaoAtual = useRef({ projeto: projetoAtual, episodio: episodioId });
+  selecaoAtual.current = { projeto: projetoAtual, episodio: episodioId };
+  const pedidoDetalhes = useRef(0);
+  const pedidoEpisodios = useRef(0);
+  const detalhesAtuais = detalhes?.projeto === projetoAtual && detalhes.episodio === episodioId ? detalhes : null;
+  const elenco = useMemo(() => detalhesAtuais?.elenco ?? [], [detalhesAtuais]);
+  const entregas = useMemo(() => detalhesAtuais?.entregas ?? [], [detalhesAtuais]);
+  const vagas = useMemo(() => detalhesAtuais?.vagas ?? [], [detalhesAtuais]);
+  const historico = useMemo(() => detalhesAtuais?.historico ?? [], [detalhesAtuais]);
   const [carregando, setCarregando] = useState(false);
   const [sincronizandoEntregasEpisodio, setSincronizandoEntregasEpisodio] = useState(false);
   const [versaoEntregas, setVersaoEntregas] = useState(0);
@@ -194,14 +201,20 @@ export default function ProjectEpisodesPanel({
   }, [episodiosPrincipais, busca]);
 
   async function recarregarEpisodios(preferirId?: number | null) {
+    if (selecaoAtual.current.projeto !== projetoAtual) return;
+    const pedido = ++pedidoEpisodios.current;
+    const selecaoInicial = selecaoAtual.current.episodio;
+    const atual = () => pedido === pedidoEpisodios.current && selecaoAtual.current.projeto === projetoAtual;
     try {
       setCarregando(true);
       setErro("");
       const lista = await carregarEpisodiosProjeto(projeto.ID);
+      if (!atual()) return;
       setEpisodios(lista);
       const principais = lista.filter(item => !item.parent_id);
 
       const preferido =
+        (selecaoAtual.current.episodio !== selecaoInicial && principais.find(item => item.id === selecaoAtual.current.episodio)) ||
         (preferirId && principais.find((item) => item.id === preferirId)) ||
         (episodioInicialId && principais.find((item) => item.id === episodioInicialId)) ||
         (episodioId && principais.find((item) => item.id === episodioId)) ||
@@ -211,17 +224,21 @@ export default function ProjectEpisodesPanel({
 
       setEpisodioId(preferido?.id || null);
     } catch (e: any) {
+      if (!atual()) return;
       setErro(
         e?.message?.includes("projeto_episodios")
           ? "A estrutura de episódios ainda não foi aplicada no Supabase. Rode a migration incluída neste commit."
           : e?.message || "Não foi possível carregar os episódios."
       );
     } finally {
-      setCarregando(false);
+      if (atual()) setCarregando(false);
     }
   }
 
   async function recarregarDetalhes(id: number) {
+    if (selecaoAtual.current.projeto !== projetoAtual || selecaoAtual.current.episodio !== id) return;
+    const pedido = ++pedidoDetalhes.current;
+    const atual = () => pedido === pedidoDetalhes.current && selecaoAtual.current.projeto === projetoAtual && selecaoAtual.current.episodio === id;
     try {
       setCarregando(true);
       setErro("");
@@ -233,14 +250,12 @@ export default function ProjectEpisodesPanel({
           carregarHistoricoEpisodio(id),
         ]);
 
-      setElenco(elencoAtual);
-      setEntregas(entregasAtuais);
-      setVagas(vagasAtuais);
-      setHistorico(historicoAtual);
+      if (!atual()) return;
+      setDetalhes({ projeto: projetoAtual, episodio: id, elenco: elencoAtual, entregas: entregasAtuais, vagas: vagasAtuais, historico: historicoAtual });
     } catch (e: any) {
-      setErro(e?.message || "Não foi possível carregar os dados do episódio.");
+      if (atual()) setErro(e?.message || "Não foi possível carregar os dados do episódio.");
     } finally {
-      setCarregando(false);
+      if (atual()) setCarregando(false);
     }
   }
 
@@ -345,8 +360,11 @@ export default function ProjectEpisodesPanel({
   }
 
   useEffect(() => {
+    setEpisodios([]);
     setEpisodioId(null);
+    setDetalhes(null);
     void recarregarEpisodios(null);
+    return () => { pedidoEpisodios.current++; pedidoDetalhes.current++; };
   }, [projeto.ID]);
 
   useEffect(() => {
@@ -356,15 +374,10 @@ export default function ProjectEpisodesPanel({
   }, [episodioInicialId, episodios]);
 
   useEffect(() => {
-    if (!episodioId) {
-      setElenco([]);
-      setEntregas([]);
-      setVagas([]);
-      setHistorico([]);
-      return;
-    }
+    if (!episodioId) return;
     void recarregarDetalhes(episodioId);
-  }, [episodioId]);
+    return () => { pedidoDetalhes.current++; };
+  }, [projeto.ID, episodioId]);
 
   async function criarEpisodio() {
     if (!podeEditar) return;
