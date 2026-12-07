@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "../lib/supabase";
-import { converterDriveParaPreview, atualizarStatusEntregaBanco, carregarParticipantesSemanaBanco, enfileirarLembreteWhatsapp, type ParticipanteSemanaProjeto } from "../services/appServices";
+import { converterDriveParaPreview, atualizarStatusEntregaBanco, enfileirarLembreteWhatsapp } from "../services/appServices";
 import { registrarHistoricoEpisodio } from "../services/projectEpisodes";
 import {
   alterarStatusCorte,
@@ -75,7 +75,6 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
   const [cortes, setCortes] = useState<CorteEpisodio[]>([]);
   const [entregas, setEntregas] = useState<EntregaCorte[]>([]);
   const [entregasSemEpisodio, setEntregasSemEpisodio] = useState<EntregaCorte[]>([]);
-  const [participantesHistoricos, setParticipantesHistoricos] = useState<ParticipanteSemanaProjeto[]>([]);
   const [escalas, setEscalas] = useState<Record<number, string[]>>({});
   const [escalaCarregada, setEscalaCarregada] = useState(false);
   const [editarEscala, setEditarEscala] = useState(false);
@@ -166,18 +165,8 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
   const entregaEmFoco = entregasDaSemana.find(e => e.id === entregaSelecionadaId)
     || entregasDaSemana[0] || null;
 
-  // O elenco de "projeto_semanas" não possui episodio_id. Só o exibimos
-  // quando ESTA semana foi identificada pelas entregas vinculadas ao EP e
-  // não existe um corte novo com o mesmo número (caso de EP 02).
-  useEffect(() => {
-    let ativo = true;
-    setParticipantesHistoricos([]);
-    if (semanaAtual == null || selecionado || !entregasDaSemana.length) return;
-    carregarParticipantesSemanaBanco(String(projetoId), semanaAtual)
-      .then((lista) => { if (ativo) setParticipantesHistoricos(lista); })
-      .catch((e) => { if (ativo) console.warn("Não foi possível carregar o elenco histórico:", e); });
-    return () => { ativo = false; };
-  }, [projetoId, episodioId, semanaAtual, selecionado?.id, entregasDaSemana.length]);
+  // Escalas legadas não identificam o episódio: nunca reutilizá-las
+  // automaticamente em outro EP, mesmo quando o número da semana coincide.
 
   function normalizarPersonagem(value?: string | null) {
     return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
@@ -187,7 +176,6 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
 
   const escalaDefinida = semanaAtual !== null && Object.prototype.hasOwnProperty.call(escalas, semanaAtual);
   const candidatos = [...new Map([
-    ...participantesHistoricos.map(p => ({ personagem: p.personagem, dublador: p.dublador, telefone: p.telefone_dublador })),
     ...elencoEpisodio.map(p => ({ personagem: p.personagem, dublador: p.dublador, telefone: p.telefone })),
   ].filter(p => normalizarPersonagem(p.personagem)).map(p => [normalizarPersonagem(p.personagem), p] as const)).values()];
   const nomesEscalados = semanaAtual !== null && escalaDefinida ? escalas[semanaAtual] : [];
@@ -204,7 +192,7 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
     return { personagem: nome, dublador: pessoa?.dublador, telefone: pessoa?.telefone, situacao, arquivo: Boolean(ultima?.video_url?.trim()) };
   });
   function abrirEscala() {
-    setRascunhoEscala(escalaDefinida ? [...nomesEscalados] : participantesHistoricos.map(p => p.personagem));
+    setRascunhoEscala(escalaDefinida ? [...nomesEscalados] : []);
     setFiltroEscala("");
     setEditarEscala(true);
   }
@@ -597,7 +585,7 @@ export default function EpisodeWeeksPanel({ projetoId, episodioId, podeEditar, u
               {podeEditar && <button type="button" style={botao} disabled={salvando || !escalaCarregada} onClick={abrirEscala}>Gerenciar personagens da semana</button>}
             </div>
             {!escalaCarregada ? <p style={texto}>Escala indisponível. Atualize antes de cobrar.</p> : !escalaDefinida ?
-              <p style={texto}>Escala ainda não definida. Selecione os personagens com falas neste corte antes de contabilizar pendências. {participantesHistoricos.length > 0 ? "Há uma escala histórica disponível como sugestão." : ""}</p> :
+              <p style={texto}>Escala ainda não definida. Selecione os personagens com falas neste corte antes de contabilizar pendências. Use apenas o elenco deste episódio.</p> :
               <>
                 <div style={{ ...texto, display: "flex", gap: 14, flexWrap: "wrap" }}>
                   <span>Com arquivo: {escalaAtual.filter(p => p.arquivo).length}/{escalaAtual.length}</span>
