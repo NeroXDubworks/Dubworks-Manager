@@ -63,14 +63,18 @@ export default async function handler(req, res) {
       return responder(res, 403, { ok: false, error: "Este formulário não está vinculado ao episódio." });
     }
 
-    const matchSemana = String(body.semana || "").match(/semana\\s*0*(\\d+)/i);
+    // Uma resposta pode incluir várias semanas; não escolha a primeira arbitrariamente.
+    const semanas = [...new Set([...String(body.semana || "").matchAll(/\bsemana\s*0*(\d+)\b/gi)]
+      .map((match) => Number(match[1]))
+      .filter((semana) => Number.isSafeInteger(semana) && semana > 0))];
+    const semanaUnica = semanas.length === 1 ? semanas[0] : null;
     let corteId = null;
-    if (matchSemana) {
+    if (semanaUnica !== null) {
       const corteQuery = new URLSearchParams({
         select: "id",
         projeto_id: "eq." + projetoId,
         episodio_id: "eq." + episodioId,
-        semana: "eq." + Number(matchSemana[1]),
+        semana: "eq." + semanaUnica,
         limit: "1",
       });
       const cortesResp = await fetch(
