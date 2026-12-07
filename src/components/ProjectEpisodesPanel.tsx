@@ -298,13 +298,21 @@ export default function ProjectEpisodesPanel({
           anterior?.episodio_id ??
           (episodiosPrincipais.length === 1 ? episodiosPrincipais[0].id : null);
 
+        // Múltiplas semanas não cabem em um único corte; preserve o vínculo
+        // explícito apenas se continuar pertencendo ao episódio associado.
+        const semanas = [...new Set([...rotulo.matchAll(/\bsemana\s*0*(\d+)\b/gi)]
+          .map((match) => Number(match[1]))
+          .filter((semana) => Number.isSafeInteger(semana) && semana > 0))];
+        const corteAnterior = anterior?.episodio_id === episodioAssociado
+          ? anterior?.episodio_corte_id ?? null
+          : null;
         return {
           ...resposta,
           projeto_id: Number(projeto.ID),
           episodio_id: episodioAssociado,
-          episodio_corte_id: anterior?.episodio_corte_id ??
-            (formDoEpisodio
-              ? cortesAtuais.find((c) => c.semana === Number(rotulo.match(/\bsemana\s*0*(\d+)/i)?.[1]))?.id ?? null
+          episodio_corte_id: corteAnterior ??
+            (formDoEpisodio && semanas.length === 1
+              ? cortesAtuais.find((c) => c.semana === semanas[0])?.id ?? null
               : null),
           status: anterior?.status || resposta.status || "pendente",
         };
