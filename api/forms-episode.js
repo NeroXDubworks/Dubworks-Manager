@@ -111,7 +111,10 @@ export default async function handler(req, res) {
       const raw = String(rows?.[0]?.observacoes || "").match(/\[\[DRIVE_LINKS\]\]([\s\S]*?)\[\[\/DRIVE_LINKS\]\]/)?.[1];
       if (raw) {
         try {
-          const id = String(JSON.parse(raw.replace(/\\n/g, "\n").replace(/\\"/g, '"')).formEntregasId || "").trim();
+          let links;
+          try { links = JSON.parse(raw); }
+          catch (_) { links = JSON.parse(raw.replace(/\\n/g, "\n").replace(/\\"/g, '"')); }
+          const id = String(links.formEntregasId || "").trim();
           if (/^[\w-]{15,200}$/.test(id)) sourceDeliveriesFormId = id;
         } catch (_) { /* modelo padrão permanece disponível */ }
       }
