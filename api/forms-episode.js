@@ -33,7 +33,7 @@ export default async function handler(req, res) {
     const projectId = String(body?.projectId || "").trim();
     const episodeId = Number(body?.episodeId);
     const auth = await exigirAcessoProjeto(req, projectId, "edit");
-    if (!Number.isInteger(episodeId) || episodeId <= 0) {
+    if (!Number.isSafeInteger(episodeId) || episodeId <= 0) {
       return responder(res, 400, { ok: false, error: "Episódio inválido." });
     }
 
@@ -42,6 +42,7 @@ export default async function handler(req, res) {
       select: "id,projeto_id,numero,titulo,pasta_entregas_id,form_entregas_id",
       id: "eq." + episodeId,
       projeto_id: "eq." + Number(projectId),
+      parent_id: "is.null",
       limit: "1",
     });
     const responseEpisode = await fetch(
@@ -72,6 +73,7 @@ export default async function handler(req, res) {
         projeto_id: "eq." + Number(projectId),
         numero: "lt." + Number(episode.numero),
         form_entregas_id: "not.is.null",
+        parent_id: "is.null",
         order: "numero.desc",
         limit: "1",
       });
@@ -97,15 +99,41 @@ export default async function handler(req, res) {
           : "";
     }
 
-    const personagens = Array.isArray(body?.personagens)
-      ? [...new Set(body.personagens.map((x) => String(x || "").trim()).filter(Boolean))]
-      : [];
+    // O cadastro legado guarda o formulário do projeto em DRIVE_LINKS.
+    // Use apenas como fonte de cópia, nunca como formulário de destino do EP.
+    if (!episode.form_entregas_id && !sourceDeliveriesFormId) {
+      const q = new URLSearchParams({ select: "observacoes", id: "eq." + Number(projectId), limit: "1" });
+      const resp = await fetch(SUPABASE_URL + "/rest/v1/projetos?" + q.toString(), {
+        headers: { apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: "Bearer " + auth.token },
+      });
+      if (!resp.ok) return responder(res, 502, { ok: false, error: "Não foi possível consultar o formulário original do projeto." });
+      const rows = await resp.json();
+      const raw = String(rows?.[0]?.observacoes || "").match(/\[\[DRIVE_LINKS\]\]([\s\S]*?)\[\[\/DRIVE_LINKS\]\]/)?.[1];
+      if (raw) {
+        try {
+          const id = String(JSON.parse(raw.replace(/\\n/g, "\n").replace(/\\"/g, '"')).formEntregasId || "").trim();
+          if (/^[\w-]{15,200}$/.test(id)) sourceDeliveriesFormId = id;
+        } catch (_) { /* modelo padrão permanece disponível */ }
+      }
+    }
+
+    // Preferir o elenco do próprio episódio, não todos os personagens da série.
+    const elencoParams = new URLSearchParams({
+      select: "personagem", projeto_id: "eq." + Number(projectId), episodio_id: "eq." + episodeId,
+    });
+    const elencoResp = await fetch(SUPABASE_URL + "/rest/v1/episodio_elenco?" + elencoParams.toString(), {
+      headers: { apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: "Bearer " + auth.token },
+    });
+    if (!elencoResp.ok) return responder(res, 502, { ok: false, error: "Não foi possível consultar o elenco do episódio." });
+    const elenco = await elencoResp.json();
+    const personagens = [...new Set((elenco.length ? elenco.map(x => x.personagem) : Array.isArray(body?.personagens) ? body.personagens : []).map(x => String(x || "").trim()).filter(Boolean))];
     if (!personagens.length) {
       return responder(res, 400, { ok: false, error: "Adicione personagens ao banco/elenco antes de preparar o Forms." });
     }
 
     const cortesParams = new URLSearchParams({
       select: "semana",
+      projeto_id: "eq." + Number(projectId),
       episodio_id: "eq." + episodeId,
       order: "semana.asc",
     });
@@ -114,7 +142,8 @@ export default async function handler(req, res) {
       { headers: { apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: "Bearer " + auth.token } }
     );
     const cortes = await cortesResponse.json().catch(() => []);
-    const semanas = cortesResponse.ok && Array.isArray(cortes) && cortes.length
+    if (!cortesResponse.ok || !Array.isArray(cortes)) return responder(res, 502, { ok: false, error: "Não foi possível consultar os cortes do episódio. Nenhum formulário foi alterado." });
+    const semanas = cortes.length
       ? cortes.map((c) => "Semana " + String(c.semana).padStart(2, "0"))
       : ["Semana 01"];
 
@@ -147,6 +176,9 @@ export default async function handler(req, res) {
     }
     if (!scriptResponse.ok || !data?.ok || data?.error) {
       return responder(res, 502, { ok: false, error: data?.error || "Falha ao preparar o Forms do episódio." });
+    }
+    if (Number(data.episodioId) !== episodeId || !data.formEntregas?.id || !data.planilhaEntregas?.id || data.formEntregas.id === sourceDeliveriesFormId) {
+      return responder(res, 502, { ok: false, error: "O Apps Script retornou vínculos incompletos ou incompatíveis com o episódio." });
     }
     return responder(res, 200, data);
   } catch (error) {
